@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>大模型训练 3D 可视化</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{
+    background:#0a0a1a;
+    color:#e0e0e0;
+    font-family:'Segoe UI',system-ui,sans-serif;
+    overflow:hidden;
+    height:100vh;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+  }
+
+  /* ---- header ---- */
+  .header{
+    text-align:center;
+    padding:18px 0 6px;
+    z-index:10;
+    pointer-events:none;
+  }
+  .header h1{
+    font-size:26px;
+    background:linear-gradient(135deg,#00d4ff,#7b2ff7,#ff6ec7);
+    -webkit-background-clip:text;
+    -webkit-text-fill-color:transparent;
+    letter-spacing:2px;
+  }
+  .header p{font-size:13px;color:#667;margin-top:4px}
+
+  /* ---- 3-D scene wrapper ---- */
+  .scene{
+    flex:1;
+    width:100%;
+    perspective:1200px;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    position:relative;
+  }
+
+  /* ---- rotating world ---- */
+  .world{
+    width:520px;height:420px;
+    transform-style:preserve-3d;
+    animation:worldSpin 40s linear infinite;
+    position:relative;
+  }
+  @keyframes worldSpin{to{transform:rotateY(360deg)}}
+
+  /* ---- layer (each transformer block) ---- */
+  .layer{
+    position:absolute;
+    width:260px;height:38px;
+    left:50%;
+    transform-style:preserve-3d;
+    transform:translateX(-50%);
+  }
+  .layer .face{
+    position:absolute;
+    backface-visibility:visible;
+  }
+  /* front */
+  .layer .front{
+    width:260px;height:38px;
+    transform:translateZ(60px);
+    border-radius:6px;
+  }
+  /* back */
+  .layer .back{
+    width:260px;height:38px;
+    transform:translateZ(-60px) rotateY(180deg);
+    border-radius:6px;
+  }
+  /* left */
+  .layer .left{
+    width:120px;height:38px;
+    left:-60px;
+    transform:translateX(60px) rotateY(-90deg);
+    transform-origin:left center;
+    border-radius:6px 0 0 6px;
+  }
+  /* right */
+  .layer .right{
+    width:120px;height:38px;
+    left:260px;
+    transform:translateX(-60px) rotateY(90deg);
+    transform-origin:left center;
+    border-radius:0 6px 6px 0;
+  }
+  /* top */
+  .layer .top{
+    width:260px;height:120px;
+    top:-60px;
+    transform:translateY(60px) rotateX(90deg);
+    transform-origin:center top;
+    border-radius:6px;
+  }
+  /* bottom */
+  .layer .bottom{
+    width:260px;height:120px;
+    top:38px;
+    transform:translateY(-60px) rotateX(-90deg);
+    transform-origin:center top;
+    border-radius:6px;
+  }
+
+  /* face colors per layer type */
+  .layer.attn .face{background:rgba(0,180,255,.22);border:1px solid rgba(0,180,255,.45)}
+  .layer.ffn  .face{background:rgba(123,47,247,.22);border:1px solid rgba(123,47,247,.45)}
+  .layer.norm .face{background:rgba(255,110,199,.18);border:1px solid rgba(255,110,199,.4)}
+  .layer.embed .face{background:rgba(0,255,180,.18);border:1px solid rgba(0,255,180,.4)}
+
+  /* label inside front face */
+  .layer .front{
+    display:flex;align-items:center;justify-content:center;
+    font-size:12px;font-weight:600;letter-spacing:1px;
+    text-shadow:0 0 6px currentColor;
+  }
+  .layer.attn .front{color:#00d4ff}
+  .layer.ffn  .front{color:#a06cf7}
+  .layer.norm .front{color:#ff6ec7}
+  .layer.embed .front{color:#00ffb4}
+
+  /* ---- data-flow particles ---- */
+  .particle-track{
+    position:absolute;
+    left:50%;width:0;height:0;
+    transform-style:preserve-3d;
+  }
+  .particle{
+    position:absolute;
+    width:6px;height:6px;
+    border-radius:50%;
+    background:#00d4ff;
+    box-shadow:0 0 10px 3px #00d4ff;
+    animation:flowDown var(--dur) linear infinite;
+    animation-delay:var(--delay);
+    opacity:0;
+  }
+  @keyframes flowDown{
+    0%  {transform:translateY(var(--y0));opacity:0}
+    5%  {opacity:1}
+    95% {opacity:1}
+    100%{transform:translateY(var(--y1));opacity:0}
+  }
+
+  /* ---- gradient pulse on layers ---- */
+  .layer .front::after{
+    content:'';position:absolute;inset:0;
+    border-radius:6px;
+    background:linear-gradient(90deg,transparent,rgba(255,255,255,.12),transparent);
+    animation:pulse 3s ease-in-out infinite;
+    animation-delay:var(--pd,0s);
+  }
+  @keyframes pulse{0%,100%{opacity:0;transform:translateX(-100%)}50%{opacity:1;transform:translateX(100%)}}
+
+  /* ---- loss curve panel ---- */
+  .panel{
+    position:fixed;
+    bottom:20px;left:20px;
+    width:280px;height:150px;
+    background:rgba(10,10,30,.85);
+    border:1px solid rgba(100,100,255,.25);
+    border-radius:12px;
+    padding:14px;
+    z-index:20;
+    backdrop-filter:blur(8px);
+  }
+  .panel h3{font-size:12px;color:#667;margin-bottom:8px;letter-spacing:1px}
+  .panel canvas{width:100%;height:100px;display:block}
+
+  /* ---- stats panel ---- */
+  .stats{
+    position:fixed;
+    bottom:20px;right:20px;
+    width:220px;
+    background:rgba(10,10,30,.85);
+    border:1px solid rgba(100,100,255,.25);
+    border-radius:12px;
+    padding:16px;
+    z-index:20;
+    backdrop-filter:blur(8px);
+    font-size:13px;
+  }
+  .stats h3{font-size:12px;color:#667;margin-bottom:10px;letter-spacing:1px}
+  .stats .row{display:flex;justify-content:space-between;margin-bottom:8px}
+  .stats .label{color:#778}
+  .stats .value{color:#00d4ff;font-weight:600;font-variant-numeric:tabular-nums}
+  .stats .bar-bg{height:4px;background:rgba(255,255,255,.08);border-radius:2px;margin-top:4px}
+  .stats .bar-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,#00d4ff,#7b2ff7);transition:width .4s}
+
+  /* ---- floating gradient orbs (background) ---- */
+  .orb{
+    position:fixed;
+    border-radius:50%;
+    filter:blur(90px);
+    opacity:.18;
+    pointer-events:none;
+    z-index:0;
+  }
+  .orb.a{width:400px;height:400px;background:#7b2ff7;top:-100px;left:-80px}
+  .orb.b{width:350px;height:350px;background:#00d4ff;bottom:-60px;right:-60px}
+  .orb.c{width:280px;height:280px;background:#ff6ec7;top:40%;left:60%;animation:orbFloat 12s ease-in-out infinite alternate}
+  @keyframes orbFloat{to{transform:translate(40px,-50px)}}
+
+  /* ---- tooltip on hover ---- */
+  .layer:hover .front{
+    border-color:rgba(255,255,255,.7);
+    box-shadow:0 0 20px rgba(255,255,255,.15);
+  }
+
+  /* ---- GPU grid decoration ---- */
+  .gpu-grid{
+    position:fixed;top:16px;right:20px;
+    display:grid;grid-template-columns:repeat(4,28px);gap:5px;
+    z-index:20;
+  }
+  .gpu-chip{
+    width:28px;height:28px;
+    border-radius:5px;
+    border:1px solid rgba(0,255,180,.3);
+    background:rgba(0,255,180,.06);
+    display:flex;align-items:center;justify-content:center;
+    font-size:8px;color:#00ffb4;
+    position:relative;
+    overflow:hidden;
+  }
+  .gpu-chip::after{
+    content:'';position:absolute;inset:0;
+    background:linear-gradient(135deg,transparent 40%,rgba(0,255,180,.2) 50%,transparent 60%);
+    animation:gpuShine 2s ease-in-out infinite;
+    animation-delay:var(--gd,0s);
+  }
+  @keyframes gpuShine{0%,100%{opacity:0}50%{opacity:1}}
+</style>
+</head>
+<body>
+
+<!-- background orbs -->
+<div class="orb a"></div>
+<div class="orb b"></div>
+<div class="orb c"></div>
+
+<!-- header -->
+<div class="header">
+  <h1>LLM Training 3D Visualization</h1>
+  <p>Transformer · 96-Layer · 175B Parameters</p>
+</div>
+
+<!-- GPU grid -->
+<div class="gpu-grid" id="gpuGrid"></div>
+
+<!-- 3D scene -->
+<div class="scene">
+  <div class="world" id="world"></div>
+</div>
+
+<!-- loss curve panel -->
+<div class="panel">
+  <h3>TRAINING LOSS</h3>
+  <canvas id="lossCanvas"></canvas>
+</div>
+
+<!-- stats panel -->
+<div class="stats" id="statsPanel">
+  <h3>TRAINING STATUS</h3>
+  <div class="row"><span class="label">Step</span><span class="value" id="sStep">0</span></div>
+  <div class="row"><span class="label">Loss</span><span class="value" id="sLoss">—</span></div>
+  <div class="row"><span class="label">LR</span><span class="value" id="sLR">3.0e-4</span></div>
+  <div class="row"><span class="label">Tokens/s</span><span class="value" id="sTok">0</span></div>
+  <div class="row"><span class="label">GPU Util</span><span class="value" id="sGpu">0%</span></div>
+  <div class="bar-bg"><div class="bar-fill" id="barFill" style="width:0%"></div></div>
+  <div class="row" style="margin-top:6px"><span class="label">Epoch</span><span class="value" id="sEpoch">1 / 3</span></div>
+</div>
+
+<script>
+/* ---- Build layers ---- */
+const world = document.getElementById('world');
+const layerDefs = [];
+
+// 12 visible layers representing the deep stack
+const types = [
+  {t:'embed',label:'EMBEDDING'},
+  {t:'norm', label:'LAYER NORM'},
+  {t:'attn', label:'SELF-ATTENTION'},
+  {t:'ffn',  label:'FEED FORWARD'},
+  {t:'norm', label:'LAYER NORM'},
+  {t:'attn', label:'MULTI-HEAD ATTN'},
+  {t:'ffn',  label:'FEED FORWARD'},
+  {t:'norm', label:'LAYER NORM'},
+  {t:'attn', label:'SELF-ATTENTION'},
+  {t:'ffn',  label:'FEED FORWARD'},
+  {t:'norm', label:'LAYER NORM'},
+  {t:'ffn',  label:'OUTPUT HEAD'},
+];
+
+const totalH = types.length * 46;
+const startY = -totalH / 2;
+
+types.forEach((def, i) => {
+  const el = document.createElement('div');
+  el.className = `layer ${def.t}`;
+  const y = startY + i * 46;
+  el.style.top = `${210 + y}px`;
+  el.style.setProperty('--pd', `${i * 0.25}s`);
+  el.innerHTML = `
+    <div class="face front">${def.label}</div>
+    <div class="face back"></div>
+    <div class="face left"></div>
+    <div class="face right"></div>
+    <div class="face top"></div>
+    <div class="face bottom"></div>`;
+  world.appendChild(el);
+});
+
+/* ---- Particles ---- */
+for (let i = 0; i < 18; i++) {
+  const track = document.createElement('div');
+  track.className = 'particle-track';
+  const p = document.createElement('div');
+  p.className = 'particle';
+  const dur = 3 + Math.random() * 3;
+  const delay = Math.random() * dur;
+  const xOff = (Math.random() - 0.5) * 120;
+  const zOff = (Math.random() - 0.5) * 100;
+  p.style.setProperty('--dur', `${dur}s`);
+  p.style.setProperty('--delay', `-${delay}s`);
+  p.style.setProperty('--y0', `${startY - 30}px`);
+  p.style.setProperty('--y1', `${startY + totalH + 30}px`);
+  p.style.left = `${xOff}px`;
+  p.style.transform = `translateZ(${zOff}px)`;
+  if (i % 3 === 1) { p.style.background = '#7b2ff7'; p.style.boxShadow = '0 0 10px 3px #7b2ff7'; }
+  if (i % 3 === 2) { p.style.background = '#ff6ec7'; p.style.boxShadow = '0 0 10px 3px #ff6ec7'; }
+  track.appendChild(p);
+  world.appendChild(track);
+}
+
+/* ---- GPU grid ---- */
+const gpuGrid = document.getElementById('gpuGrid');
+for (let i = 0; i < 8; i++) {
+  const chip = document.createElement('div');
+  chip.className = 'gpu-chip';
+  chip.textContent = `G${i}`;
+  chip.style.setProperty('--gd', `${i * 0.25}s`);
+  gpuGrid.appendChild(chip);
+}
+
+/* ---- Loss curve ---- */
+const canvas = document.getElementById('lossCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 252; canvas.height = 100;
+const lossData = [];
+let step = 0;
+let currentLoss = 4.2;
+
+function drawLoss() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // grid
+  ctx.strokeStyle = 'rgba(100,100,255,.1)';
+  ctx.lineWidth = 0.5;
+  for (let y = 0; y < canvas.height; y += 20) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
+  if (lossData.length < 2) return;
+  // curve
+  const grad = ctx.createLinearGradient(0, 0, canvas.width, 0);
+  grad.addColorStop(0, '#00d4ff');
+  grad.addColorStop(0.5, '#7b2ff7');
+  grad.addColorStop(1, '#ff6ec7');
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  const maxPts = 120;
+  const pts = lossData.slice(-maxPts);
+  pts.forEach((v, i) => {
+    const x = (i / (maxPts - 1)) * canvas.width;
+    const y = ((v - 0) / 4.5) * canvas.height;
+    const plotY = canvas.height - y;
+    i === 0 ? ctx.moveTo(x, plotY) : ctx.lineTo(x, plotY);
+  });
+  ctx.stroke();
+  // glow
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 6;
+  ctx.globalAlpha = 0.15;
+  ctx.beginPath();
+  pts.forEach((v, i) => {
+    const x = (i / (maxPts - 1)) * canvas.width;
+    const y = ((v - 0) / 4.5) * canvas.height;
+    const plotY = canvas.height - y;
+    i === 0 ? ctx.moveTo(x, plotY) : ctx.lineTo(x, plotY);
+  });
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+/* ---- Stats update ---- */
+const sStep  = document.getElementById('sStep');
+const sLoss  = document.getElementById('sLoss');
+const sLR    = document.getElementById('sLR');
+const sTok   = document.getElementById('sTok');
+const sGpu   = document.getElementById('sGpu');
+const barFill = document.getElementById('barFill');
+const sEpoch = document.getElementById('sEpoch');
+
+const totalSteps = 300000;
+
+function tick() {
+  step += Math.floor(Math.random() * 3) + 1;
+  // simulated loss decay with noise
+  const progress = Math.min(step / totalSteps, 1);
+  const baseLoss = 4.2 * Math.exp(-4.5 * progress) + 0.08;
+  currentLoss = baseLoss + (Math.random() - 0.5) * 0.06 * (1 - progress * 0.8);
+  currentLoss = Math.max(0.05, currentLoss);
+  lossData.push(currentLoss);
+
+  // cosine LR schedule
+  const lr = 1.5e-4 + 1.5e-4 * Math.cos(Math.PI * progress);
+  const tokPerSec = 380000 + Math.floor(Math.random() * 40000);
+  const gpuUtil = 92 + Math.floor(Math.random() * 7);
+  const epoch = Math.min(3, Math.floor(progress * 3) + 1);
+
+  sStep.textContent = step.toLocaleString();
+  sLoss.textContent = currentLoss.toFixed(4);
+  sLR.textContent = lr.toExponential(2);
+  sTok.textContent = tokPerSec.toLocaleString();
+  sGpu.textContent = `${gpuUtil}%`;
+  barFill.style.width = `${(progress * 100).toFixed(1)}%`;
+  sEpoch.textContent = `${epoch} / 3`;
+
+  drawLoss();
+}
+
+setInterval(tick, 400);
+tick();
+</script>
+</body>
+</html>
